@@ -107,6 +107,23 @@ export class Proxmox {
     if (matches.length !== 1 || matches[0].node !== node || matches[0].type !== "qemu") throw new Error("VM location differs from its provisioning journal.");
     return true;
   }
+  async waitForCloneDisks(id: number, node: string): Promise<void> {
+    const config = await this.config(id, node);
+    const expected = ["ide0", "ide2"].map((drive) => {
+      const value = config[drive];
+      if (typeof value !== "string" || !value.startsWith(`${this.storage}:${id}/`)) throw new Error("Unexpected cloned disk configuration.");
+      return value.split(",")[0];
+    });
+    for (let attempt = 0; attempt < 45; attempt++) {
+      const volumes = await this.call("GET", `/nodes/${node}/storage/${this.storage}/content?content=images&vmid=${id}`);
+      if (!Array.isArray(volumes) || volumes.some((volume: unknown) =>
+        !record(volume) || typeof volume.volid !== "string")) throw new Error("Invalid target-node storage inventory.");
+      const visible = new Set(volumes.map((volume: { volid: string }) => volume.volid));
+      if (expected.every((volume) => visible.has(volume))) return;
+      if (attempt < 44) await delay(2000);
+    }
+    throw new Error("Cloned disks did not become visible on the target node.");
+  }
   async task(value: unknown) {
     const node = typeof value === "string" ? value.match(/^UPID:([a-zA-Z0-9_-]+):/)?.[1] : undefined;
     if (!node || !this.nodes.includes(node)) throw new Error("Missing or out-of-scope Proxmox task identifier.");
@@ -212,6 +229,9 @@ export function changeVelocityRoute(source: string, key: string, hostname: strin
   const target = ip + ":25565";
   if (servers[key] !== undefined && servers[key] !== target) throw new Error("Existing proxy server differs from this job.");
   if (hosts[hostname] !== undefined && JSON.stringify(hosts[hostname]) !== JSON.stringify([key])) throw new Error("Hostname already routes to another server.");
+  if (remove && Object.entries(hosts).some(([host, keys]) => host !== hostname && Array.isArray(keys) && keys.some(entry => entry === key))) {
+    throw new Error("Proxy route is shared by another hostname; operator review required.");
+  }
   if (remove) { delete servers[key]; delete hosts[hostname]; }
   else { servers[key] = target; hosts[hostname] = [key]; }
   return TOML.stringify(config);
@@ -273,5 +293,11 @@ export class Cloudflare {
         await this.api.call("DELETE", `/zones/${this.zone}/dns_records/${item.id}`);
       }
     }
+  }
+  async deleteRecord(expected: { id: string; name: string; comment?: string }) {
+    const current = (await this.records(expected.name)).find(entry => entry.id === expected.id);
+    if (!current) return;
+    if (current.comment !== expected.comment) throw new Error("DNS ownership changed before deletion.");
+    await this.api.call("DELETE", `/zones/${this.zone}/dns_records/${current.id}`);
   }
 }
