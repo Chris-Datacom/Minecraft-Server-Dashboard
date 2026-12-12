@@ -234,6 +234,10 @@ test("cloned disks must become visible on the target node before startup", async
   t.mock.method(pve, "call", async () => { polls++; return [{ volid: boot }]; });
   await assert.rejects(pve.waitForCloneDisks(121, "pve03"), /did not become visible/);
   assert.equal(polls, 45);
+  polls = 0;
+  t.mock.method(pve, "call", async () => { polls++; throw new Error("Permission denied"); });
+  await assert.rejects(pve.waitForCloneDisks(121, "pve03"), /Permission denied/);
+  assert.equal(polls, 1);
   t.mock.method(pve, "config", async () => ({ ide0: "truenas:118/other.qcow2", ide2: seed }));
   await assert.rejects(pve.waitForCloneDisks(121, "pve03"), /Unexpected cloned disk/);
 });
